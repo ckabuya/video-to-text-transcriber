@@ -1,6 +1,6 @@
 ; Inno Setup Script for Video-to-Text Transcriber
 #define MyAppName "Video-to-Text Transcriber"
-#define MyAppVersion "3.0.0"
+#define MyAppVersion "3.1.0"
 #define MyAppPublisher "Chrispin Kabuya"
 #define MyAppExeName "VideoToText.exe"
 

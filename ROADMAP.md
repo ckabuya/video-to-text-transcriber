@@ -9,7 +9,6 @@
 
 ## Future work
 
-- Save edits made in the transcript viewer.
 - Speaker diarization.
 - Audio trimming and dark mode.
 - Translation and additional transcription engines.

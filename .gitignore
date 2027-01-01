@@ -1,5 +1,6 @@
 myenv/
 venv/
+tinyasr-source/
 __pycache__/
 *.py[cod]
 build/

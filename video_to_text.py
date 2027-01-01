@@ -5,6 +5,7 @@ import threading
 import time
 import queue
 import logging
+import tempfile
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
@@ -12,6 +13,7 @@ from tkinter import ttk, filedialog, messagebox
 
 from tkinterdnd2 import DND_FILES, TkinterDnD
 from faster_whisper import WhisperModel
+from tinyasr_backend import TinyASRModel
 
 # Suppress HuggingFace symlink warnings
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
@@ -40,7 +42,7 @@ LANGUAGES = [
 LANGUAGE_MAP = dict(LANGUAGES)
 
 APP_NAME = "Video-to-Text Transcriber"
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 APP_AUTHOR = "Chrispin Kabuya"
 CONFIG_FILE = Path.home() / ".video_to_text_config.json"
 
@@ -54,6 +56,7 @@ class VideoToTextApp:
 
         # Settings Variables
         self.output_format = tk.StringVar(value=".txt")
+        self.engine_name = tk.StringVar(value="Whisper")
         self.model_name = tk.StringVar(value="base")
         self.language_name = tk.StringVar(value="Auto-detect")
         self.timestamps = tk.BooleanVar(value=True)
@@ -67,6 +70,7 @@ class VideoToTextApp:
         self.cancel_event = threading.Event()
         self.running = False
         self.file_queue = []
+        self.editor_item = None
         
         self.load_config()
         
@@ -127,23 +131,32 @@ class VideoToTextApp:
         settings_frame = ttk.LabelFrame(left_panel, text="Transcription Settings", padding=10)
         settings_frame.pack(fill="x", pady=(0, 10))
         
-        ttk.Label(settings_frame, text="Model:").grid(row=0, column=0, sticky="w", pady=2)
-        ttk.Combobox(settings_frame, textvariable=self.model_name, values=("tiny", "base", "small", "medium", "large-v3", "distil-large-v3"), state="readonly", width=15).grid(row=0, column=1, sticky="w", padx=5)
+        ttk.Label(settings_frame, text="Engine:").grid(row=0, column=0, sticky="w", pady=2)
+        engine_selector = ttk.Combobox(settings_frame, textvariable=self.engine_name, values=("Whisper", "TinyASR"), state="readonly", width=15)
+        engine_selector.grid(row=0, column=1, sticky="w", padx=5)
+        engine_selector.bind("<<ComboboxSelected>>", self.on_engine_change)
 
-        ttk.Label(settings_frame, text="Language:").grid(row=1, column=0, sticky="w", pady=2)
-        ttk.Combobox(settings_frame, textvariable=self.language_name, values=[name for name, _ in LANGUAGES], state="readonly", width=15).grid(row=1, column=1, sticky="w", padx=5)
+        ttk.Label(settings_frame, text="Model:").grid(row=1, column=0, sticky="w", pady=2)
+        self.model_selector = ttk.Combobox(settings_frame, textvariable=self.model_name, values=("tiny", "base", "small", "medium", "large-v3", "distil-large-v3"), state="readonly", width=15)
+        self.model_selector.grid(row=1, column=1, sticky="w", padx=5)
 
-        ttk.Label(settings_frame, text="Export:").grid(row=2, column=0, sticky="w", pady=2)
-        ttk.Combobox(settings_frame, textvariable=self.output_format, values=(".txt", ".srt", ".vtt"), state="readonly", width=15).grid(row=2, column=1, sticky="w", padx=5)
+        ttk.Label(settings_frame, text="Language:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Combobox(settings_frame, textvariable=self.language_name, values=[name for name, _ in LANGUAGES], state="readonly", width=15).grid(row=2, column=1, sticky="w", padx=5)
 
-        ttk.Checkbutton(settings_frame, text="Segment timestamps", variable=self.timestamps).grid(row=3, column=0, columnspan=2, sticky="w", pady=(5,0))
-        ttk.Checkbutton(settings_frame, text="Word-level timestamps", variable=self.word_timestamps).grid(row=4, column=0, columnspan=2, sticky="w")
+        ttk.Label(settings_frame, text="Export:").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Combobox(settings_frame, textvariable=self.output_format, values=(".txt", ".srt", ".vtt"), state="readonly", width=15).grid(row=3, column=1, sticky="w", padx=5)
+
+        ttk.Checkbutton(settings_frame, text="Segment timestamps", variable=self.timestamps).grid(row=4, column=0, columnspan=2, sticky="w", pady=(5,0))
+        ttk.Checkbutton(settings_frame, text="Word-level timestamps", variable=self.word_timestamps).grid(row=5, column=0, columnspan=2, sticky="w")
+        self.engine_hint = ttk.Label(settings_frame, text="", wraplength=280)
+        self.engine_hint.grid(row=6, column=0, columnspan=2, sticky="w")
 
         # Advanced Settings (Phase 3)
         adv_frame = ttk.LabelFrame(left_panel, text="Advanced (GPU & Storage)", padding=10)
         adv_frame.pack(fill="x", pady=(0, 10))
 
-        ttk.Checkbutton(adv_frame, text="Use Nvidia GPU (CUDA) if available", variable=self.use_gpu).pack(anchor="w", pady=(0, 5))
+        self.gpu_checkbox = ttk.Checkbutton(adv_frame, text="Use Nvidia GPU (CUDA) if available", variable=self.use_gpu)
+        self.gpu_checkbox.pack(anchor="w", pady=(0, 5))
 
         ttk.Label(adv_frame, text="Model Download Folder (Leave blank for default):").pack(anchor="w")
         dir_frame = ttk.Frame(adv_frame)
@@ -157,7 +170,7 @@ class VideoToTextApp:
         queue_frame = ttk.Frame(left_panel)
         queue_frame.pack(fill="both", expand=True, pady=(2, 10))
         
-        self.queue_tree = ttk.Treeview(queue_frame, columns=("File", "Status"), show="headings", height=5)
+        self.queue_tree = ttk.Treeview(queue_frame, columns=("File", "Status"), show="headings", height=5, selectmode="browse")
         self.queue_tree.heading("File", text="File Name")
         self.queue_tree.heading("Status", text="Status")
         self.queue_tree.column("File", width=180)
@@ -188,7 +201,7 @@ class VideoToTextApp:
         self.status.pack(anchor="w", pady=5)
 
         # --- RIGHT PANEL (Transcript Editor) ---
-        ttk.Label(right_panel, text="Transcript Viewer", font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        ttk.Label(right_panel, text="Transcript Editor", font=("Segoe UI", 12, "bold")).pack(anchor="w")
         editor_frame = ttk.Frame(right_panel)
         editor_frame.pack(fill="both", expand=True, pady=5)
         
@@ -197,6 +210,20 @@ class VideoToTextApp:
         self.editor.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.editor.pack(side="left", fill="both", expand=True)
+        self.editor.config(state="disabled")
+
+        editor_controls = ttk.Frame(right_panel)
+        editor_controls.pack(fill="x")
+        self.save_button = ttk.Button(editor_controls, text="Save", command=self.save_transcript, state="disabled")
+        self.save_button.pack(side="left", padx=(0, 5))
+        self.save_as_button = ttk.Button(editor_controls, text="Save As...", command=self.save_transcript_as, state="disabled")
+        self.save_as_button.pack(side="left")
+
+    def on_engine_change(self, event):
+        tinyasr = self.engine_name.get() == "TinyASR"
+        self.model_selector.config(state="disabled" if tinyasr else "readonly")
+        self.gpu_checkbox.config(state="disabled" if tinyasr else "normal")
+        self.engine_hint.config(text="TinyASR uses the CPU and requires a manually selected language." if tinyasr else "")
 
     def browse_model_dir(self):
         path = filedialog.askdirectory(title="Select Model Download Folder")
@@ -229,8 +256,11 @@ class VideoToTextApp:
 
     def clear_queue(self):
         if self.running: return
+        if not self.confirm_unsaved_changes("clearing the queue"): return
         self.queue_tree.delete(*self.queue_tree.get_children())
         self.file_queue.clear()
+        self.editor_item = None
+        self.show_editor_text("")
         self.status.config(text="Queue cleared.")
 
     def on_queue_select(self, event):
@@ -238,39 +268,151 @@ class VideoToTextApp:
         selected = self.queue_tree.selection()
         if not selected: return
         item_id = selected[0]
-        
+
         for item in self.file_queue:
             if item["id"] == item_id:
-                if item.get("segments"):
-                    self.editor.delete("1.0", tk.END)
-                    fmt = self.output_format.get()
-                    segments = item["segments"]
-                    
-                    if fmt == ".srt":
-                        text = "".join([f"{i+1}\n{self.format_timestamp(s['start'], 'srt')} --> {self.format_timestamp(s['end'], 'srt')}\n{s['text'].strip()}\n\n" for i, s in enumerate(segments)])
-                    elif fmt == ".vtt":
-                        text = "WEBVTT\n\n" + "".join([f"{self.format_timestamp(s['start'], 'vtt')} --> {self.format_timestamp(s['end'], 'vtt')}\n{s['text'].strip()}\n\n" for s in segments])
-                    elif self.timestamps.get():
-                        text = "".join([f"[{self.format_timestamp(s['start'], 'txt')}] {s['text'].strip()}\n" for s in segments])
-                    else:
-                        text = " ".join([s['text'].strip() for s in segments])
-                        
-                    self.editor.insert("1.0", text)
-                else:
-                    self.editor.delete("1.0", tk.END)
-                    text = f"File '{item['path'].name}' is {item['status']}."
-                    if item.get("error"):
-                        text += f"\n\n{item['error']}"
-                    self.editor.insert("1.0", text)
+                self.remember_editor_text()
+                self.show_queue_item(item)
                 break
+
+    def remember_editor_text(self):
+        if self.editor_item is not None:
+            self.editor_item["text"] = self.editor.get("1.0", "end-1c")
+
+    def update_editor_controls(self):
+        enabled = not self.running and self.editor_item is not None
+        state = "normal" if enabled else "disabled"
+        self.editor.config(state=state)
+        self.save_button.config(state=state)
+        self.save_as_button.config(state=state)
+
+    def show_editor_text(self, text):
+        self.editor.config(state="normal")
+        self.editor.delete("1.0", tk.END)
+        self.editor.insert("1.0", text)
+        self.update_editor_controls()
+
+    def show_queue_item(self, item):
+        if "output_path" in item:
+            self.editor_item = item
+            text = item["text"]
+        else:
+            self.editor_item = None
+            text = f"File '{item['path'].name}' is {item['status']}."
+            if item.get("error"):
+                text += f"\n\n{item['error']}"
+        self.show_editor_text(text)
+
+    def save_transcript(self):
+        if self.running or self.editor_item is None: return
+        self.remember_editor_text()
+        self.save_item(self.editor_item)
+
+    def save_transcript_as(self):
+        if self.running or self.editor_item is None: return
+        self.remember_editor_text()
+        self.save_item(self.editor_item, save_as=True)
+
+    def save_item(self, item, save_as=False):
+        current_path = item["output_path"]
+        target = current_path
+        if save_as:
+            filename = filedialog.asksaveasfilename(
+                title="Save transcript as",
+                initialdir=str(current_path.parent),
+                initialfile=current_path.name,
+                defaultextension=current_path.suffix,
+                filetypes=[(f"{current_path.suffix.upper()} transcript", f"*{current_path.suffix}")],
+            )
+            if not filename:
+                return False
+            target = Path(filename)
+            if target.suffix.lower() != current_path.suffix.lower():
+                messagebox.showerror("Save transcript", "Save As does not convert formats. Keep the original file extension.")
+                return False
+
+        try:
+            target = target.resolve()
+            if any(target == queued["path"].resolve() for queued in self.file_queue):
+                messagebox.showerror("Save transcript", "A transcript cannot overwrite a queued source file.")
+                return False
+            if target == current_path.resolve() and target.exists():
+                disk_text = target.read_text(encoding="utf-8")
+                if disk_text != item["saved_text"] and not messagebox.askyesno(
+                    "Transcript changed", f"{target.name} changed on disk. Overwrite it?"
+                ):
+                    return False
+            self.write_text_file(target, item["text"])
+        except (OSError, UnicodeError, RuntimeError) as exc:
+            messagebox.showerror("Save transcript", f"Could not save {target}:\n{exc}")
+            return False
+
+        item["output_path"] = target
+        item["saved_text"] = item["text"]
+        self.status.config(text=f"Saved transcript: {target}")
+        return True
+
+    def confirm_unsaved_changes(self, action):
+        self.remember_editor_text()
+        for item in self.file_queue:
+            if "output_path" not in item or item["text"] == item["saved_text"]:
+                continue
+            answer = messagebox.askyesnocancel(
+                "Unsaved transcript",
+                f"Save changes to {item['output_path'].name} before {action}?",
+            )
+            if answer is None or (answer and not self.save_item(item)):
+                return False
+        return True
+
+    @staticmethod
+    def write_text_file(path, text):
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=path.parent, delete=False) as temp:
+                temp_path = Path(temp.name)
+                temp.write(text)
+            os.replace(temp_path, path)
+        finally:
+            if temp_path is not None and temp_path.exists():
+                temp_path.unlink()
 
     def start_transcription(self):
         if self.running or not self.file_queue: return
-        
+        if self.engine_name.get() == "TinyASR" and LANGUAGE_MAP[self.language_name.get()] is None:
+            messagebox.showerror("Start batch", "Select a language manually when using TinyASR.")
+            return
+
+        try:
+            sources = {item["path"].resolve() for item in self.file_queue}
+            outputs = [item["path"].with_suffix(self.output_format.get()).resolve() for item in self.file_queue]
+            if len(set(outputs)) != len(outputs) or any(path in sources for path in outputs):
+                messagebox.showerror("Start batch", "Output paths must be unique and cannot overwrite queued source files.")
+                return
+        except (OSError, RuntimeError) as exc:
+            messagebox.showerror("Start batch", f"Could not check output paths:\n{exc}")
+            return
+
+        if not self.confirm_unsaved_changes("starting a new batch"): return
+        existing = sum(path.exists() for path in outputs)
+        if existing and not messagebox.askyesno(
+            "Overwrite transcripts",
+            f"{existing} output file(s) already exist and will be overwritten. Continue?",
+        ):
+            return
+
         self.save_config() # Save settings for next time
-        
         self.cancel_event.clear()
         self.running = True
+        current_item = self.editor_item
+        self.editor_item = None
+        for item in self.file_queue:
+            if "output_path" in item:
+                item["text"] = item["saved_text"]
+        if current_item is not None:
+            self.show_queue_item(current_item)
+        else:
+            self.update_editor_controls()
         self.start_button.config(state="disabled")
         self.cancel_button.config(state="normal")
         self.progress["value"] = 0
@@ -280,7 +422,6 @@ class VideoToTextApp:
             self.queue_tree.set(item["id"], "Status", "Pending")
             item["status"] = "Pending"
             item.pop("error", None)
-            item.pop("segments", None)
 
         threading.Thread(
             target=self.transcription_worker,
@@ -291,7 +432,8 @@ class VideoToTextApp:
                 self.word_timestamps.get(),
                 self.output_format.get(),
                 self.use_gpu.get(),
-                self.custom_model_dir.get().strip()
+                self.custom_model_dir.get().strip(),
+                self.engine_name.get()
             ),
             daemon=True
         ).start()
@@ -301,12 +443,16 @@ class VideoToTextApp:
         self.cancel_event.set()
         self.status.config(text="Cancelling batch...")
 
-    def transcription_worker(self, model_name, lang_code, ts_seg, ts_word, out_fmt, use_gpu, custom_dir):
+    def transcription_worker(self, model_name, lang_code, ts_seg, ts_word, out_fmt, use_gpu, custom_dir, engine="Whisper"):
+        model = None
         try:
             download_root = custom_dir if custom_dir else None
             
             # --- GPU FALLBACK LOGIC ---
-            if use_gpu:
+            if engine == "TinyASR":
+                self.messages.put(("status", "Loading TinyASR on CPU (models download on first use)..."))
+                model = TinyASRModel(lang_code, download_root, self.cancel_event)
+            elif use_gpu:
                 try:
                     self.messages.put(("status", f"Loading model '{model_name}' on GPU (CUDA)..."))
                     model = WhisperModel(model_name, device="cuda", compute_type="float16", download_root=download_root)
@@ -333,6 +479,7 @@ class VideoToTextApp:
                 self.messages.put(("update_status", item["id"], "Processing..."))
                 self.messages.put(("status", f"Processing {index + 1}/{total_files}: {file_path.name}"))
                 
+                segments_generator = None
                 try:
                     segments_generator, info = model.transcribe(
                         str(file_path), language=lang_code, word_timestamps=ts_word, vad_filter=True
@@ -348,11 +495,15 @@ class VideoToTextApp:
                         self.messages.put(("progress", overall_pct))
                         
                         parts = segment.words if ts_word and segment.words else [segment]
-                        extracted_segments.extend({
-                            "start": part.start,
-                            "end": part.end,
-                            "text": part.word if ts_word and segment.words else part.text
-                        } for part in parts)
+                        for part in parts:
+                            extracted = {
+                                "start": part.start,
+                                "end": part.end,
+                                "text": part.word if ts_word and segment.words else part.text
+                            }
+                            if getattr(part, "join", False):
+                                extracted["join"] = True
+                            extracted_segments.append(extracted)
 
                     if self.cancel_event.is_set():
                         self.messages.put(("update_status", item["id"], "Cancelled"))
@@ -360,17 +511,20 @@ class VideoToTextApp:
                         continue
 
                     out_path = file_path.with_suffix(out_fmt)
-                    self.save_file(out_path, extracted_segments, file_path.name, info.language, out_fmt, ts_seg)
+                    text = self.save_file(out_path, extracted_segments, file_path.name, info.language, out_fmt, ts_seg)
                     
                     self.messages.put(("update_status", item["id"], "Done"))
-                    self.messages.put(("update_editor", extracted_segments, ts_seg))
-                    item["segments"] = extracted_segments
+                    self.messages.put(("update_editor", item["id"], out_path, text))
                     succeeded += 1
 
                 except Exception as e:
                     self.messages.put(("update_status", item["id"], "Error", str(e)))
                     self.messages.put(("status", f"Error on {file_path.name}: {str(e)}"))
                     failed += 1
+                finally:
+                    close_generator = getattr(segments_generator, "close", None)
+                    if close_generator is not None:
+                        close_generator()
 
             self.messages.put(("batch_done", succeeded, failed, cancelled))
             
@@ -390,7 +544,10 @@ class VideoToTextApp:
                 lines = [f"[{self.format_timestamp(s['start'], 'txt')}] {s['text'].strip()}" for s in segments]
                 body = "\n".join(lines)
             else:
-                body = " ".join([s['text'].strip() for s in segments])
+                body = "".join(
+                    ("" if index == 0 or s.get("join") else " ") + s["text"].strip()
+                    for index, s in enumerate(segments)
+                )
                 
             header = (
                 f"{APP_NAME} v{APP_VERSION}\n"
@@ -401,8 +558,8 @@ class VideoToTextApp:
             )
             out = header + body
 
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(out)
+        self.write_text_file(out_path, out)
+        return out
 
     def format_timestamp(self, seconds, format="srt"):
         h, m, s = int(seconds // 3600), int((seconds % 3600) // 60), int(seconds % 60)
@@ -429,27 +586,21 @@ class VideoToTextApp:
                                 item["error"] = msg[3]
                             break
                 elif kind == "update_editor":
-                    segments = msg[1]
-                    show_ts = msg[2]
-                    fmt = self.output_format.get()
-                    self.editor.delete("1.0", tk.END)
-                    
-                    if fmt == ".srt":
-                        text = "".join([f"{i+1}\n{self.format_timestamp(s['start'], 'srt')} --> {self.format_timestamp(s['end'], 'srt')}\n{s['text'].strip()}\n\n" for i, s in enumerate(segments)])
-                    elif fmt == ".vtt":
-                        text = "WEBVTT\n\n" + "".join([f"{self.format_timestamp(s['start'], 'vtt')} --> {self.format_timestamp(s['end'], 'vtt')}\n{s['text'].strip()}\n\n" for s in segments])
-                    elif show_ts:
-                        text = "".join([f"[{self.format_timestamp(s['start'], 'txt')}] {s['text'].strip()}\n" for s in segments])
-                    else:
-                        text = " ".join([s['text'].strip() for s in segments])
-                        
-                    self.editor.insert("1.0", text)
+                    for item in self.file_queue:
+                        if item["id"] == msg[1]:
+                            self.remember_editor_text()
+                            self.editor_item = None
+                            item.update(output_path=msg[2], text=msg[3], saved_text=msg[3])
+                            self.queue_tree.selection_set(item["id"])
+                            self.show_queue_item(item)
+                            break
                 
                 elif kind == "batch_done":
                     succeeded, failed, cancelled = msg[1:]
                     if not cancelled:
                         self.progress["value"] = 100
                     self.running = False
+                    self.update_editor_controls()
                     self.start_button.config(state="normal")
                     self.cancel_button.config(state="disabled")
                     summary = f"Batch finished: {succeeded} succeeded, {failed} failed, {cancelled} cancelled."
@@ -462,6 +613,7 @@ class VideoToTextApp:
                 elif kind == "error":
                     self.progress["value"] = 0
                     self.running = False
+                    self.update_editor_controls()
                     self.start_button.config(state="normal")
                     self.cancel_button.config(state="disabled")
                     self.status.config(text="Fatal Error.")
@@ -475,6 +627,8 @@ class VideoToTextApp:
         if self.running:
             if not messagebox.askyesno("In Progress", "Cancel and exit?"): return
             self.cancel_event.set()
+        elif not self.confirm_unsaved_changes("exiting"):
+            return
         self.root.destroy()
 
 if __name__ == "__main__":
