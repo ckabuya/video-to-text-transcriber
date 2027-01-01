@@ -58,6 +58,23 @@ class TranscriptionWorkerTests(unittest.TestCase):
         self.assertIn(("batch_done", 0, 1, 0), messages)
         self.app.save_file.assert_not_called()
 
+    def test_tinyasr_worker_uses_selected_language_and_word_join(self):
+        words = [
+            SimpleNamespace(start=0.1, end=0.2, word="Hello", join=False),
+            SimpleNamespace(start=0.2, end=0.3, word="!", join=True),
+        ]
+        model = Mock()
+        model.transcribe.return_value = (iter([
+            SimpleNamespace(start=0.1, end=0.3, text="Hello!", words=words)
+        ]), self.info)
+        with patch("video_to_text.TinyASRModel", return_value=model) as factory:
+            self.app.transcription_worker("base", "en", False, True, ".txt", True, "", "TinyASR")
+        factory.assert_called_once_with("en", None, self.app.cancel_event)
+        self.assertEqual(self.app.save_file.call_args.args[1], [
+            {"start": 0.1, "end": 0.2, "text": "Hello"},
+            {"start": 0.2, "end": 0.3, "text": "!", "join": True},
+        ])
+
     def test_cancelled_files_are_not_reported_as_success(self):
         self.app.cancel_event.set()
 
@@ -74,6 +91,10 @@ class TranscriptionWorkerTests(unittest.TestCase):
         self.app.start_button = Mock()
         self.app.cancel_button = Mock()
         self.app.status = Mock()
+        self.app.editor_item = None
+        self.app.editor = Mock()
+        self.app.save_button = Mock()
+        self.app.save_as_button = Mock()
         self.app.messages.put(("update_status", "1", "Error", "invalid audio"))
         self.app.messages.put(("batch_done", 0, 1, 0))
 

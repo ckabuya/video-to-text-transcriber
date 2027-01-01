@@ -20,6 +20,34 @@ jobs:
     - name: Checkout Code
       uses: actions/checkout@v4
 
+    - name: Checkout TinyASR source
+      uses: actions/checkout@v4
+      with:
+        repository: dkaraush/tinyasr
+        ref: 82df8aaa266baacd80f54f80459028dd24e55b31
+        path: tinyasr-source
+        sparse-checkout: |
+          Cargo.toml
+          Cargo.lock
+          LICENSE
+          src
+        sparse-checkout-cone-mode: false
+
+    - name: Set up Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Build TinyASR runtime
+      shell: pwsh
+      run: |
+        cargo rustc --manifest-path tinyasr-source\Cargo.toml --release --lib --crate-type rlib
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        rustc native\tinyasr_runner.rs --edition=2021 `
+          --extern tinyasr=tinyasr-source\target\release\libtinyasr.rlib `
+          -L tinyasr-source\target\release\deps -C opt-level=3 -C panic=abort -C lto=thin `
+          -o tinyasr-runner.exe
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ((.\tinyasr-runner.exe --version) -ne "10") { throw "Incompatible TinyASR runtime" }
+
     - name: Set up Python 3.11
       uses: actions/setup-python@v5
       with:
@@ -42,12 +70,34 @@ jobs:
           --collect-all tkinterdnd2 `
           --hidden-import=tqdm `
           --hidden-import=pkg_resources.extern `
+          --add-binary "tinyasr-runner.exe;." `
           --exclude-module pandas `
           --exclude-module openpyxl `
           --exclude-module tensorboard `
           --exclude-module tensorflow `
           --exclude-module matplotlib `
           video_to_text.py
+
+    - name: Include licences
+      run: |
+        Copy-Item -LiteralPath LICENSE -Destination dist\VideoToText\LICENSE.txt
+        Copy-Item -LiteralPath tinyasr-source\LICENSE -Destination dist\VideoToText\TinyASR-APACHE-2.0.txt
+        Copy-Item -LiteralPath native\SILERO-LICENSE.txt -Destination dist\VideoToText\Silero-MIT.txt
+
+    - name: Smoke test portable app
+      shell: pwsh
+      run: |
+        if ((& .\dist\VideoToText\_internal\tinyasr-runner.exe --version) -ne "10") {
+          throw "Packaged TinyASR runtime failed"
+        }
+        $app = Start-Process -FilePath .\dist\VideoToText\VideoToText.exe -PassThru
+        try {
+          Start-Sleep -Seconds 10
+          $app.Refresh()
+          if ($app.HasExited) { throw "Portable application exited during startup: $($app.ExitCode)" }
+        } finally {
+          if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+        }
 
     - name: Install Inno Setup
       run: choco install innosetup -y

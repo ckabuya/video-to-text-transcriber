@@ -1,2 +1,5 @@
 tkinterdnd2
 faster-whisper
+av
+huggingface-hub
+numpy
