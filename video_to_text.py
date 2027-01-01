@@ -40,7 +40,7 @@ LANGUAGES = [
 LANGUAGE_MAP = dict(LANGUAGES)
 
 APP_NAME = "Video-to-Text Transcriber"
-APP_VERSION = "3.0.0-rc" 
+APP_VERSION = "3.0.0"
 APP_AUTHOR = "Chrispin Kabuya"
 CONFIG_FILE = Path.home() / ".video_to_text_config.json"
 
@@ -258,7 +258,10 @@ class VideoToTextApp:
                     self.editor.insert("1.0", text)
                 else:
                     self.editor.delete("1.0", tk.END)
-                    self.editor.insert("1.0", f"File '{item['path'].name}' is {item['status']}.")
+                    text = f"File '{item['path'].name}' is {item['status']}."
+                    if item.get("error"):
+                        text += f"\n\n{item['error']}"
+                    self.editor.insert("1.0", text)
                 break
 
     def start_transcription(self):
@@ -275,6 +278,9 @@ class VideoToTextApp:
 
         for item in self.file_queue:
             self.queue_tree.set(item["id"], "Status", "Pending")
+            item["status"] = "Pending"
+            item.pop("error", None)
+            item.pop("segments", None)
 
         threading.Thread(
             target=self.transcription_worker,
@@ -313,10 +319,14 @@ class VideoToTextApp:
                 model = WhisperModel(model_name, device="cpu", compute_type="int8", download_root=download_root)
             
             total_files = len(self.file_queue)
+            succeeded = 0
+            failed = 0
+            cancelled = 0
             
             for index, item in enumerate(self.file_queue):
                 if self.cancel_event.is_set():
                     self.messages.put(("update_status", item["id"], "Cancelled"))
+                    cancelled += 1
                     continue
 
                 file_path = item["path"]
@@ -337,14 +347,16 @@ class VideoToTextApp:
                         overall_pct = int(((index / total_files) * 100) + ((file_pct / total_files)))
                         self.messages.put(("progress", overall_pct))
                         
-                        extracted_segments.append({
-                            "start": segment.start,
-                            "end": segment.end,
-                            "text": segment.text
-                        })
+                        parts = segment.words if ts_word and segment.words else [segment]
+                        extracted_segments.extend({
+                            "start": part.start,
+                            "end": part.end,
+                            "text": part.word if ts_word and segment.words else part.text
+                        } for part in parts)
 
                     if self.cancel_event.is_set():
                         self.messages.put(("update_status", item["id"], "Cancelled"))
+                        cancelled += 1
                         continue
 
                     out_path = file_path.with_suffix(out_fmt)
@@ -353,12 +365,14 @@ class VideoToTextApp:
                     self.messages.put(("update_status", item["id"], "Done"))
                     self.messages.put(("update_editor", extracted_segments, ts_seg))
                     item["segments"] = extracted_segments
+                    succeeded += 1
 
                 except Exception as e:
-                    self.messages.put(("update_status", item["id"], "Error"))
+                    self.messages.put(("update_status", item["id"], "Error", str(e)))
                     self.messages.put(("status", f"Error on {file_path.name}: {str(e)}"))
+                    failed += 1
 
-            self.messages.put(("batch_done",))
+            self.messages.put(("batch_done", succeeded, failed, cancelled))
             
         except Exception as exc:
             self.messages.put(("error", str(exc)))
@@ -408,6 +422,12 @@ class VideoToTextApp:
                 elif kind == "lang": self.detected_language = msg[1]
                 elif kind == "update_status":
                     self.queue_tree.set(msg[1], "Status", msg[2])
+                    for item in self.file_queue:
+                        if item["id"] == msg[1]:
+                            item["status"] = msg[2]
+                            if len(msg) > 3:
+                                item["error"] = msg[3]
+                            break
                 elif kind == "update_editor":
                     segments = msg[1]
                     show_ts = msg[2]
@@ -426,12 +446,18 @@ class VideoToTextApp:
                     self.editor.insert("1.0", text)
                 
                 elif kind == "batch_done":
-                    self.progress["value"] = 100
+                    succeeded, failed, cancelled = msg[1:]
+                    if not cancelled:
+                        self.progress["value"] = 100
                     self.running = False
                     self.start_button.config(state="normal")
                     self.cancel_button.config(state="disabled")
-                    self.status.config(text="Batch processing complete!")
-                    messagebox.showinfo("Batch Complete", "All files in the queue have been processed.")
+                    summary = f"Batch finished: {succeeded} succeeded, {failed} failed, {cancelled} cancelled."
+                    self.status.config(text=summary)
+                    if failed or cancelled:
+                        messagebox.showwarning("Batch Finished", summary)
+                    else:
+                        messagebox.showinfo("Batch Complete", summary)
 
                 elif kind == "error":
                     self.progress["value"] = 0
