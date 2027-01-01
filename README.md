@@ -70,6 +70,10 @@ Output files are written beside the source files. The app asks before overwritin
 
 GPU acceleration requires compatible NVIDIA CUDA libraries. If loading the model on the GPU fails, the app attempts to use the CPU.
 
+## Support
+
+If you find this tool useful, you can optionally [sponsor its development on GitHub](https://github.com/sponsors/ckabuya).
+
 ## Licence
 
 This project is licensed under the [MIT License](LICENSE). The TinyASR runtime
