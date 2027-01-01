@@ -1,23 +1,23 @@
 # Video-to-Text Transcriber
 
-A free Windows desktop application for converting video and audio recordings into text using OpenAI Whisper.
+A free Windows desktop application for converting video and audio recordings into text using faster-whisper.
  
 ![App Screenshot](screenshots/mainscreen_v2.1.0.png)
 
 ## Features
 
-- Select a video or audio file using a file browser.
-- Choose where to save the generated transcript.
-- Select a Whisper model to balance speed and transcription quality.
-- Generate plain-text transcripts with optional timestamps.
+- Queue video and audio files using a file browser or drag-and-drop.
+- Select a Whisper model and language, or automatically detect the language.
+- Generate TXT, SRT or VTT files with segment or word-level timestamps.
+- Save transcripts beside their source files and preview them in the app.
+- Optionally use an NVIDIA GPU and choose a model download folder.
 - Run transcription locally on your computer.
-- Display processing status and elapsed time.
+- Display batch processing status and progress.
 
 ## Requirements
 
 - Windows
 - Internet access for the initial Whisper model download
-- FFmpeg available to Whisper
 - Python 3.11 for running from source
 
 ## Run from source
@@ -31,9 +31,9 @@ python video_to_text.py
 
 ## Download for Windows
 
-Visit the repository's **Releases** page and download the latest Windows distribution.
+Visit the repository's **Releases** page and download the installer or portable ZIP.
 
-Extract the ZIP file and run `VideoToText.exe`.
+Run the installer, or extract the ZIP file and run `VideoToText.exe`.
 
 The first run may take longer while the selected Whisper model is downloaded. The application requires sufficient memory and disk space for the selected model.
 
@@ -45,8 +45,12 @@ Transcription is performed locally using Whisper. The application does not inten
 
 Transcription speed and accuracy depend on the selected model, recording quality, language, background noise and available hardware. The application does not guarantee perfect transcription.
 
+Output files are written beside the source files and existing files with the same name are overwritten. The transcript viewer does not save edits.
+
+GPU acceleration requires compatible NVIDIA CUDA libraries. If loading the model on the GPU fails, the app attempts to use the CPU.
+
 ## Licence
 
-See the LICENSE file for the licence terms applicable to this project.
+No project licence file is currently included. Third-party components have their own licences.
 
 See the [Roadmap](ROADMAP.md) for upcoming features.
